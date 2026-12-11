@@ -48,6 +48,7 @@ typedef uint32_t sw_timer;
   DECLARATION OF GLOBAL FUNCTIONS
 -----------------------------------------------------------------------------*/
 extern void sw_timer_init(void);
+extern uint32_t sw_timer_now_ms(void);
 extern void sw_timer_start(sw_timer * sw_timer_ptr);
 extern void sw_timer_stop(sw_timer * sw_timer_ptr);
 extern bool sw_timer_is_started(sw_timer * sw_timer_ptr);

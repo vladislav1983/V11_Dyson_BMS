@@ -45,7 +45,6 @@ struct tc_module tc_instance;
 /*-----------------------------------------------------------------------------
     DEFINITION OF LOCAL FUNCTIONS PROTOTYPES
 -----------------------------------------------------------------------------*/
-static uint32_t get_ticks_ms(void);
 static void tc_callback_sw_timer(struct tc_module *const module_inst);
 
 /*-----------------------------------------------------------------------------
@@ -80,7 +79,7 @@ void sw_timer_init(void)
  */
 void sw_timer_start(sw_timer * sw_timer_ptr)
 {
-  *sw_timer_ptr = get_ticks_ms();
+  *sw_timer_ptr = sw_timer_now_ms();
 }
 
 /**
@@ -115,7 +114,7 @@ bool sw_timer_is_elapsed(sw_timer * sw_timer_ptr, uint32_t timeout)
   if (*sw_timer_ptr == 0)
     return true;
 
-  uint32_t ticks = get_ticks_ms();
+  uint32_t ticks = sw_timer_now_ms();
   Delay = (sw_timer)(ticks - *sw_timer_ptr);
 
   if (ticks < *sw_timer_ptr)
@@ -148,7 +147,7 @@ sw_timer sw_timer_get_elapsed_time(sw_timer * sw_timer_ptr)
   }
   else
   {
-    uint32_t ticks = get_ticks_ms();
+    uint32_t ticks = sw_timer_now_ms();
 
     Delay = (sw_timer)(ticks - *sw_timer_ptr);
 
@@ -198,7 +197,7 @@ static void tc_callback_sw_timer(struct tc_module *const module_inst)
 }
 
 /** @brief current millisecond tick count */
-static uint32_t get_ticks_ms(void)
+uint32_t sw_timer_now_ms(void)
 {
   return sw_timer_clock;
 }

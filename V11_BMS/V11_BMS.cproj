@@ -848,6 +848,12 @@
     <Compile Include="src\bms.h">
       <SubType>compile</SubType>
     </Compile>
+    <Compile Include="src\trigger.c">
+      <SubType>compile</SubType>
+    </Compile>
+    <Compile Include="src\trigger.h">
+      <SubType>compile</SubType>
+    </Compile>
     <None Include="src\config\conf_extint.h">
       <SubType>compile</SubType>
     </None>

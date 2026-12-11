@@ -17,6 +17,7 @@
 #include "dsn_protocol.h"
 #include "dio.h"
 #include "bms_wdt.h"
+#include "trigger.h"
 
 /*-----------------------------------------------------------------------------
     DEFINITION OF GLOBAL VARIABLES
@@ -425,50 +426,17 @@ static void bms_set_error(enum BMS_ERROR_CODE code)
   system_interrupt_leave_critical_section();
 }
 
-/**
- * @brief read trigger state, returns true while the user wants the motor on,
- *        toggle mode (V12) flips a latch on each press and holding >= 1 s
- *        force-clears it, the latch is dropped on every call from a
- *        non-sampling state so non-sampling handlers can call this once to
- *        wipe stale state on the way out, momentary mode (V11/V15) just
- *        returns the raw pin level
- */
+/** @brief Get the motor request; the BMS still owns motor and fault policy. */
 static bool bms_trigger_active(void)
 {
-  bool result;
-
-#if TRIGGER_TOGGLE_MODE
-  static bool     latched    = false;
-  static bool     prev_level = false;
-  static sw_timer held_timer = 0;
-
-  bool level    = dio_read(DIO_TRIGGER_PRESSED);
-  bool sampling = (bms_state == BMS_IDLE || bms_state == BMS_VACUUM_RUNNING);
-
-  // drop the latch when the vacuum must not run: vacuum disconnected or
-  // called from a non-sampling state, sync prev_level so a held trigger
-  // doesn't read as a rising edge on the next sample
-  if (!dsn_prot_get_vacuum_connected() || !sampling)
-  {
-    latched    = false;
-    prev_level = level;
-  }
-  else if (level && !prev_level)            // rising edge: flip latch
-  {
-    latched = !latched;
-    sw_timer_start(&held_timer);
-  }
-  else if (level && latched && sw_timer_is_elapsed(&held_timer, 1000))
-  {
-    latched = false;                   // hold >= 1 s clears the latch
-  }
-  prev_level = level;
-  result = latched;
+  bool pressed = dio_read(DIO_TRIGGER_PRESSED);
+#if TRIGGER_TOGGLE_MODE == 1
+  bool enabled = dsn_prot_get_vacuum_connected() &&
+                 (bms_state == BMS_IDLE || bms_state == BMS_VACUUM_RUNNING);
+  return trigger_update(pressed, enabled, sw_timer_now_ms());
 #else
-  result = dio_read(DIO_TRIGGER_PRESSED);
+  return trigger_update(pressed, false, 0);
 #endif
-
-  return result;
 }
 
 /**
@@ -1312,7 +1280,7 @@ static void bms_handle_charger_connected(void)
   // dsn-protocol trigger_state or the V12 toggle latch could survive the
   // charge cycle and start the motor when the charger is later removed
   dsn_prot_set_trigger(false);
-  bms_trigger_active();
+  trigger_reset(dio_read(DIO_TRIGGER_PRESSED));
 
   if (!bms_is_safe_to_charge(0, NULL))
   {
@@ -1327,10 +1295,8 @@ static void bms_handle_charger_connected(void)
 /** @brief charger present but not charging: standby with periodic top-up checks */
 static void bms_handle_charger_connected_not_charging(void)
 {
-  // drop the V12 toggle latch so the vacuum doesn't auto-start when the
-  // charger is later removed, bms_trigger_active() returns early on a
-  // non-sampling state and clears its internal latch
-  bms_trigger_active();
+  // Drop the V12 latch before standby and resynchronize the button.
+  trigger_reset(dio_read(DIO_TRIGGER_PRESSED));
 
   leds_blink_leds(2000);
 

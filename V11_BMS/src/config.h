@@ -63,6 +63,8 @@
 #define PROT_DEBUG_PRINT                    1
 
 // trigger behaviour: 0 = momentary (hold to run), 1 = toggle (press to run/stop, hold ≥ 1 s to stop)
+#ifndef TRIGGER_TOGGLE_MODE
 #define TRIGGER_TOGGLE_MODE                 0
+#endif
 
 #endif /* CONFIG_H_ */
