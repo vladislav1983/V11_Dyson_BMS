@@ -549,7 +549,8 @@ static uint8_t frame_stuff(uint8_t *buf, uint8_t frame_len, uint8_t buf_size)
   uint8_t i;
   int16_t src;
 
-  if (frame_len < 2)
+  // The unstuffed bytes and both delimiters must fit before reading the frame.
+  if (frame_len < 2 || (uint16_t)frame_len + 2u > buf_size)
     return 0;
 
   for (i = 0; i < frame_len; i++)
