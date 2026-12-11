@@ -62,7 +62,8 @@
 #define SERIAL_DEBUG                        1 // debug UART on the programming-header USART
 #define PROT_DEBUG_PRINT                    1
 
-// trigger behaviour: 0 = momentary (hold to run), 1 = toggle (press to run/stop, hold ≥ 1 s to stop)
+// 0 = momentary, 1 = toggle (hold >= 1 s to stop), 2 = hybrid (short tap toggles)
+#define TRIGGER_HYBRID_HOLD_MS              400u
 #ifndef TRIGGER_TOGGLE_MODE
 #define TRIGGER_TOGGLE_MODE                 0
 #endif

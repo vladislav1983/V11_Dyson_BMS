@@ -430,9 +430,12 @@ static void bms_set_error(enum BMS_ERROR_CODE code)
 static bool bms_trigger_active(void)
 {
   bool pressed = dio_read(DIO_TRIGGER_PRESSED);
-#if TRIGGER_TOGGLE_MODE == 1
+#if TRIGGER_TOGGLE_MODE != 0
   bool enabled = dsn_prot_get_vacuum_connected() &&
                  (bms_state == BMS_IDLE || bms_state == BMS_VACUUM_RUNNING);
+#if TRIGGER_TOGGLE_MODE == 2
+  enabled = enabled && !bms_fault_pending && !dio_read(DIO_CHARGER_CONNECTED);
+#endif
   return trigger_update(pressed, enabled, sw_timer_now_ms());
 #else
   return trigger_update(pressed, false, 0);
@@ -968,7 +971,14 @@ static void bms_handle_idle(void)
 
       if (vacuum_connected)
       {
+#if TRIGGER_TOGGLE_MODE == 2
+        system_interrupt_enter_critical_section();
+        if (!bms_fault_pending)
+          bms_state = BMS_VACUUM_RUNNING;
+        system_interrupt_leave_critical_section();
+#else
         bms_state = BMS_VACUUM_RUNNING;
+#endif
         break;
       }
     }
@@ -992,6 +1002,9 @@ static void bms_handle_idle(void)
 /** @brief sleep: save EEPROM, disable FETs, put BQ7693 into SHIP mode */
 static void bms_handle_sleep(void)
 {
+#if TRIGGER_TOGGLE_MODE == 2
+  trigger_reset(dio_read(DIO_TRIGGER_PRESSED));
+#endif
   bms_wdt_deinit();
   serial_debug_send_message("BMS:GOING_TO_SLEEP\r\n");
   bool charge_disabled = bms_set_charge_enabled(false);
@@ -1048,7 +1061,21 @@ static void bms_handle_vacuum_running(void)
     return;
   }
 
+#if TRIGGER_TOGGLE_MODE == 2
+  /* Recheck the input and keep an ISR-selected FAULT from being lost. */
+  const bool requested = bms_trigger_active();
+  system_interrupt_enter_critical_section();
+  const bool eligible = !bms_fault_pending && bms_state == BMS_VACUUM_RUNNING;
+  const bool start = requested && eligible;
+  dsn_prot_set_trigger(start);
+  if (!start && eligible)
+    bms_state = BMS_IDLE;
+  system_interrupt_leave_critical_section();
+  if (!start)
+    return;
+#else
   dsn_prot_set_trigger(true);
+#endif
 
   while (1)
   {
@@ -1063,7 +1090,14 @@ static void bms_handle_vacuum_running(void)
     {
       dsn_prot_set_trigger(false);
       leds_off();
+#if TRIGGER_TOGGLE_MODE == 2
+      system_interrupt_enter_critical_section();
+      if (!bms_fault_pending && bms_state == BMS_VACUUM_RUNNING)
+        bms_state = BMS_IDLE;
+      system_interrupt_leave_critical_section();
+#else
       bms_state = BMS_IDLE;
+#endif
       return;
     }
 
@@ -1088,6 +1122,9 @@ static void bms_handle_fault(void)
   bool charge_disabled;
   bool discharge_disabled;
 
+#if TRIGGER_TOGGLE_MODE == 2
+  trigger_reset(dio_read(DIO_TRIGGER_PRESSED));
+#endif
   bms_fault_pending = false;
   original_error = bms_error;
   auto_recover = (original_error == BMS_ERR_PACK_UNDERTEMP || original_error == BMS_ERR_PACK_OVERTEMP || original_error == BMS_ERR_OVERVOLTAGE || original_error == BMS_ERR_OVERCURRENT || original_error == BMS_ERR_SHORTCIRCUIT);

@@ -10,7 +10,7 @@ SRC = ROOT / "V11_BMS" / "src"
 
 with tempfile.TemporaryDirectory(prefix="dyson-trigger-") as directory:
     cc = shlex.split(os.environ.get("CC", "cc"))
-    for mode in (0, 1):
+    for mode in (0, 1, 2):
         binary = Path(directory) / f"trigger_mode_{mode}"
         subprocess.run(
             [*cc, "-std=c99", "-Wall", "-Wextra", "-Werror",

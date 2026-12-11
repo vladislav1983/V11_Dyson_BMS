@@ -20,6 +20,14 @@ Check the electronics inside the battery before flashing. The firmware needs an
 | V15 with the hardware above | `TRIGGER_TOGGLE_MODE=0` |
 | V12 with the hardware above | `TRIGGER_TOGGLE_MODE=1` (press to run/stop; hold 1 second to stop) |
 
+`TRIGGER_TOGGLE_MODE=2` is an experimental, opt-in hybrid: a short tap toggles
+continuous running; holding for at least 400 ms runs only until release.
+After docking, disconnection, fault, or sleep, a new press is required after
+a release is observed in an eligible state. The default remains mode 0.
+Run `python3 tests/test_trigger.py` from the repository root for host tests of
+all three modes. These do not replace hardware validation.
+
+
 The model name alone does not guarantee compatibility. V10 boards, LPC804-based
 boards, and motor controllers are not supported.
 
