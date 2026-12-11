@@ -116,6 +116,23 @@ The commands below work in PowerShell. Run them from `V11_BMS` with `openocd`
 on your `PATH`. To use a specific installation, replace `openocd` with
 `& "C:\path\to\openocd.exe"`.
 
+### Read-only ST-LINK diagnostics
+
+After configuring CMake as above, use your configured build directory:
+
+```bash
+cmake --build V11_BMS/build-linux --target probe-stlink
+cmake --build V11_BMS/build-linux --target read-id-stlink
+```
+
+`probe-stlink` lists the SWD target and checks its state. `read-id-stlink`
+reads the SAMD20's Device Service Unit ID register (not a unique serial
+number). Neither target builds or flashes firmware, requests a reset, or
+unlocks a protected pack. If the device ID cannot be read, stop and check
+the probe, target power, and SWD wiring; these targets do not bypass read
+protection. To use a non-default OpenOCD executable, set
+`-DSTLINK_OPENOCD=/path/to/openocd` when configuring.
+
 ### How to unlock ATSAMD20 MCU using an ST-LINK V2
 
 This procedure was shared by [sonwayy in issue #34](https://github.com/vladislav1983/V11_Dyson_BMS/issues/34)

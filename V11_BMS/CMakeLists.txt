@@ -186,6 +186,31 @@ target_link_libraries(${PROJECT_NAME}.elf m)
 # -----------------------------------------------------------------------------
 set(OPENOCD_CFG ${CMAKE_SOURCE_DIR}/openocd_samd20.cfg)
 
+# Read-only SWD diagnostics: do not build, program, erase, halt, or reset.
+set(STLINK_OPENOCD "openocd" CACHE STRING "OpenOCD command for ST-LINK diagnostics")
+set(OPENOCD_STLINK_CFG "${CMAKE_CURRENT_SOURCE_DIR}/openocd_samd20_stlink.cfg")
+set(STLINK_DIAGNOSTIC_ARGS
+    -f "${OPENOCD_STLINK_CFG}"
+    -c "gdb_port disabled"
+    -c "telnet_port disabled"
+    -c "tcl_port disabled"
+    -c init
+)
+
+add_custom_target(probe-stlink
+    COMMAND "${STLINK_OPENOCD}" ${STLINK_DIAGNOSTIC_ARGS}
+        -c targets -c poll -c shutdown
+    COMMENT "Checking the ST-LINK/SWD connection"
+    VERBATIM
+)
+
+add_custom_target(read-id-stlink
+    COMMAND "${STLINK_OPENOCD}" ${STLINK_DIAGNOSTIC_ARGS}
+        -c "mdw 0x41002018 1" -c shutdown
+    COMMENT "Reading the SAMD20 Device Service Unit ID (DSU.DID)"
+    VERBATIM
+)
+
 add_custom_target(flash
     COMMAND openocd
         -f ${OPENOCD_CFG}
