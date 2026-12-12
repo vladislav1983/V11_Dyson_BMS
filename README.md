@@ -76,6 +76,13 @@ Use separate build directories for Windows and Linux. Both Release and Debug
 use `-Os` to fit in flash; Debug adds symbols. You can also open
 [V11_BMS.atsln](V11_BMS.atsln) in Microchip Studio.
 
+## Host regression tests
+
+From the repository root, run `python3 tests/host_regressions.py` with Python 3
+and a host C compiler (`cc`, or set `CC`). The tests compile the existing DSN
+frame encoder and SoC calculation with minimal host fixtures. No ARM
+toolchain, probe, or battery is needed.
+
 ## Connect the programmer
 
 The board uses SWD. Press the battery trigger just before connecting to wake the
