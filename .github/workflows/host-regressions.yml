@@ -1,0 +1,16 @@
+name: Host regressions
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  host-regressions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: python3 tests/host_regressions.py
+      - run: python3 tests/test_trigger.py
