@@ -348,6 +348,8 @@ int bq7693_get_pack_voltage(void)
 /** @brief put the BQ7693 into SHIP (deep sleep) mode */
 bool bq7693_enter_sleep_mode(void)
 {
+  // require reinitialisation after the SHIP sequence disables the ADC
+  bq7693_configured = false;
   return bq7693_write_register(SYS_CTRL1, 0x00) && bq7693_write_register(SYS_CTRL1, 0x01) && bq7693_write_register(SYS_CTRL1, 0x02);
 }
 

@@ -1039,16 +1039,21 @@ static void bms_handle_sleep(void)
   pins_deinit();
   delay_ms(1000);
 
-  if (!bq7693_enter_sleep_mode())
+  bool ship_requested = bq7693_enter_sleep_mode();
+
+  // allow REGOUT to fall without probing the bus during power-down
+  delay_ms(1000);
+
+  if (ship_requested && !(system_get_reset_cause() & SYSTEM_RESET_CAUSE_SOFTWARE))
   {
-    pins_init();
-    bms_wdt_init();
-    bms_force_fault(BMS_ERR_I2C_FAIL);
+    NVIC_SystemReset();
     return;
   }
 
-  // we will be powered down before this returns
-  while (1);
+  // skip another reset after a software restart or a failed SHIP write
+  pins_init();
+  bms_wdt_init();
+  bms_force_fault(BMS_ERR_I2C_FAIL);
 }
 
 /** @brief vacuum running: monitor safety while the trigger is held and the vacuum is connected */

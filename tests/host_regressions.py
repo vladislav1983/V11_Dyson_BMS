@@ -149,6 +149,7 @@ def safety_source():
         "bms_is_safe_to_discharge", "bms_is_safe_to_charge",
         "bms_set_charge_enabled", "bms_set_discharge_enabled",
         "bms_trigger_active", "bms_factory_reset_check", "bms_disable_outputs", "bms_leave_fault", "bms_handle_fault",
+        "bms_handle_sleep",
     )
     return "\n".join((
         types.group(), page.group(),

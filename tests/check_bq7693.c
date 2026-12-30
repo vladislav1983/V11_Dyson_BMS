@@ -87,6 +87,9 @@ int main(void)
   assert(!bq7693_write_register(SYS_STAT, STAT_CC_READY) && writes == 1);
   assert(!bq7693_write_register(SYS_CTRL1, 0x01) && writes == 2);
   assert(!bq7693_write_register(SYS_CTRL2, 0) && writes == 5 && eic_enabled);
+  failures = 0;
+  assert(bq7693_enter_sleep_mode());
+  assert(!bq7693_enable_charge() && !bq7693_enable_discharge());
   puts("BQ7693 transfers: PASS");
   return 0;
 }

@@ -17,6 +17,9 @@
 #define wdt_reset_count() ((void)0)
 #define eeprom_write() 0
 #define eeprom_write_defaults() 0
+#define leds_sequence() ((void)0)
+#define serial_debug_send_message(message) ((void)0)
+#define SYSTEM_RESET_CAUSE_SOFTWARE 0x40
 
 typedef uint32_t sw_timer;
 static uint32_t now_ms = 1;
@@ -31,6 +34,22 @@ enum input { DIO_TRIGGER_PRESSED, DIO_CHARGER_CONNECTED };
 static bool pressed, docked, motor_request, press_during_fault;
 static bool fail_shutdown;
 static bool eeprom_valid = true;
+static bool wdt_active, pins_active, ship_accepted;
+static unsigned reset_cause, resets, wait_after_ship;
+static void pins_init(void) { pins_active = true; }
+static void pins_deinit(void) { pins_active = false; }
+static void bms_wdt_init(void) { wdt_active = true; }
+static void bms_wdt_deinit(void) { wdt_active = false; }
+static void delay_ms(unsigned ms) { wait_after_ship += ms; }
+static unsigned system_get_reset_cause(void) { return reset_cause; }
+static void NVIC_SystemReset(void) { ++resets; }
+bool bq7693_enter_sleep_mode(void)
+{
+  assert(!charge_on && !discharge_on && !wdt_active && !pins_active);
+  wait_after_ship = 0;
+  return ship_accepted;
+}
+
 static bool eeprom_is_ready(void) { return eeprom_valid; }
 static uint16_t cells[7] = {3500,3500,3500,3500,3500,3500,3500};
 
@@ -191,6 +210,29 @@ static void check_fault_escalation(void)
   assert(bms_state == BMS_FAULT && bms_error == BMS_ERR_I2C_FAIL);
 }
 
+static void check_ship(void)
+{
+  bms_fault_pending = false;
+  bms_state = BMS_SLEEP;
+  ship_accepted = true;
+  bms_handle_sleep();
+  assert(wait_after_ship == 1000 && resets == 1);
+  reset_cause = SYSTEM_RESET_CAUSE_SOFTWARE;
+  bms_handle_sleep();
+  assert(resets == 1 && pins_active && wdt_active);
+  assert(bms_fault_pending && bms_error == BMS_ERR_I2C_FAIL);
+  bms_fault_pending = false;
+  reset_cause = 0;
+  ship_accepted = false;
+  bms_handle_sleep();
+  assert(resets == 1 && pins_active && wdt_active && bms_fault_pending);
+  bms_fault_pending = false;
+  wait_after_ship = 42;
+  fail_shutdown = true;
+  bms_handle_sleep();
+  assert(wait_after_ship == 42 && wdt_active && bms_fault_pending);
+}
+
 int main(void)
 {
   check_status();
@@ -201,6 +243,7 @@ int main(void)
   eeprom_valid = false;
   assert(!bms_is_safe_to_charge(0, NULL) && bms_error == BMS_ERR_EEPROM_FAIL);
   assert(!bms_is_safe_to_discharge() && bms_error == BMS_ERR_EEPROM_FAIL);
+  check_ship();
   puts("BMS safety: PASS");
   return 0;
 }
