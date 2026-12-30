@@ -26,6 +26,7 @@ def definition(source, name):
 
 def production_source():
     protocol = read_source("dsn_protocol.c")
+    bms = read_source("bms.c")
     constants = []
     for name in ("FRAME_DELIM", "STUFF_ESCAPE", "STUFF_DELIM_REPLACE", "STUFF_ESCAPE_REPLACE"):
         match = re.search(rf"(?m)^#define\s+{name}\s+[^\n]+", protocol)
@@ -40,9 +41,13 @@ def production_source():
         *constants,
         errors.group(),
         "static enum BMS_ERROR_CODE bms_error;",
-        "static struct { int32_t total_pack_capacity; int32_t current_charge_level; } eeprom_data;",
+        '#include "config.h"',
+        "static int32_t current_mA, current_filt_sum_mA, current_filt_mA, cc_uah_remainder_q15;",
+        "static struct { int32_t total_pack_capacity; int32_t current_charge_level; uint8_t full_discharge_seen; } eeprom_data;",
+        *re.findall(r"^#define (?:CC_PERIOD_MS|FILT_MS|FILT_Q8)\s+[^\n]+", bms, re.MULTILINE),
         definition(protocol, "frame_stuff"),
-        definition(read_source("bms.c"), "bms_get_soc_x100"),
+        definition(bms, "bms_get_soc_x100"),
+        definition(bms, "bms_update_current"),
     ))
 
 
@@ -102,10 +107,33 @@ static void check_soc(void)
     puts("state of charge: PASS");
 }
 
+static void check_current(void)
+{
+    eeprom_data.total_pack_capacity = 3600000;
+    eeprom_data.current_charge_level = 1800000;
+    bms_update_current(-4141);
+    assert(current_mA == -34949 && current_filt_mA == -17475);
+    assert(eeprom_data.current_charge_level < 1800000);
+    bms_update_current(4141);
+    assert(eeprom_data.current_charge_level == 1800000 && cc_uah_remainder_q15 == 0);
+
+    for (int32_t raw = INT16_MIN; raw <= INT16_MAX; ++raw)
+    {
+        current_filt_sum_mA = 0;
+        bms_update_current((int16_t)raw);
+        assert(current_filt_mA == (current_mA - (current_mA < 0)) / 2);
+    }
+
+    bms_update_current(INT16_MIN);
+    assert(current_filt_mA < 0);
+    puts("current filter: PASS");
+}
+
 int main(void)
 {
     check_frame_stuff();
     check_soc();
+    check_current();
     return 0;
 }
 """
@@ -118,7 +146,7 @@ def main():
         binary = Path(directory) / "host_regressions"
         source.write_text(production_source() + CHECKS, encoding="utf-8")
         subprocess.run(
-            [*cc, "-std=c99", "-Wall", "-Wextra", "-Werror", str(source), "-o", str(binary)],
+            [*cc, "-std=c99", "-Wall", "-Wextra", "-Werror", "-I", str(SRC), str(source), "-o", str(binary)],
             check=True,
         )
         subprocess.run([str(binary)], check=True)

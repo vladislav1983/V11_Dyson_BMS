@@ -48,6 +48,10 @@ static void bms_set_error(enum BMS_ERROR_CODE code);
 #endif
 
 
+#define CC_PERIOD_MS      250L
+#define FILT_MS           500L
+#define FILT_Q8           (256L * CC_PERIOD_MS / FILT_MS)
+
 // RTC standby wake timer: GCLK2 = ULP32K/32 (1024 Hz), RTC prescaler = DIV1024 → 1 Hz,
 // N days = N * 86400 seconds × 1 tick/sec
 #define RTC_STANDBY_WAKE_TICKS  ((uint32_t)2 * (24UL * 60UL * 60UL))
@@ -105,6 +109,7 @@ static void    pins_init(void);
 static void    pins_deinit(void);
 static void    interrupts_init(void);
 static bool    bms_read_temperature(int16_t *temperature);
+static void    bms_update_current(int16_t cc_raw);
 static bool    bms_resync_cc(void);
 static bool    bms_get_cell_spread_mv(uint16_t *spread);
 static bool    bms_trigger_active(void);
@@ -214,38 +219,7 @@ void bms_interrupt_process(void)
       }
       else
       {
-        int32_t ccVal = cc_raw;
-        // convert raw CC value to mA, sense resistor = 1 mOhm
-        // 8.44 mA/LSB comes from the BQ7693 CC ADC resolution of 8.44 uV/LSB divided by the 1 mOhm shunt
-        current_mA = (ccVal * (uint16_t)(8.44f * 4096.0f)) / 4096;
-        #define FILT_MS   (500ul)
-        #define PERIOD_MS (250ul)
-        current_filt_sum_mA += ( (int32_t)((65536.0 * PERIOD_MS) / FILT_MS) * (int16_t)(current_mA - (int16_t)(current_filt_sum_mA >> 16) ) );
-        current_filt_mA = current_filt_sum_mA >> 16;
-        {
-          int32_t cc_uah;
-          // q15 uAh per sample = 8.44 mA/LSB * 250 ms * 32768 / 3600 = 19205.69, rounded to 19206
-          cc_uah_remainder_q15 += ccVal * (int32_t)(((8.44f * PERIOD_MS * 32768.0f) / 3600.0f) + 0.5f);
-          cc_uah = cc_uah_remainder_q15 / 32768L;
-          cc_uah_remainder_q15 -= cc_uah * 32768L;
-          eeprom_data.current_charge_level += cc_uah;
-
-          if (eeprom_data.full_discharge_seen)
-          {
-            if (eeprom_data.current_charge_level > (int32_t)PACK_CAPACITY_UPPER_BOUND_UAH)
-              eeprom_data.current_charge_level = (int32_t)PACK_CAPACITY_UPPER_BOUND_UAH;
-
-            if (eeprom_data.current_charge_level > eeprom_data.total_pack_capacity)
-              eeprom_data.total_pack_capacity = eeprom_data.current_charge_level;
-          }
-          else if (eeprom_data.current_charge_level > eeprom_data.total_pack_capacity)
-          {
-            eeprom_data.current_charge_level = eeprom_data.total_pack_capacity;
-          }
-
-          if (eeprom_data.current_charge_level < 0)
-            eeprom_data.current_charge_level = 0;
-        }
+        bms_update_current(cc_raw);
 
         if (!bq7693_write_register(SYS_STAT, STAT_CC_READY))
         {
@@ -399,6 +373,46 @@ void bms_mainloop(void)
 /*-----------------------------------------------------------------------------
     DEFINITION OF LOCAL FUNCTIONS
 -----------------------------------------------------------------------------*/
+/**
+ * @brief update the filtered current and integrate one 250 ms sample
+ * @param cc_raw  signed coulomb counter reading
+ */
+static void bms_update_current(int16_t cc_raw)
+{
+  int32_t ccVal = cc_raw;
+  int32_t cc_uah;
+
+  // convert raw CC value to mA, sense resistor = 1 mOhm
+  // 8.44 mA/LSB comes from the BQ7693 CC ADC resolution of 8.44 uV/LSB divided by the 1 mOhm shunt
+  current_mA = (ccVal * (uint16_t)(8.44f * 4096.0f)) / 4096;
+
+  // q8 keeps both the filter state and the signed current step within int32_t
+  current_filt_sum_mA += FILT_Q8 * (current_mA - (current_filt_sum_mA >> 8));
+  current_filt_mA = current_filt_sum_mA >> 8;
+
+  // q15 uAh per sample = 8.44 mA/LSB * 250 ms * 32768 / 3600 = 19205.69, rounded to 19206
+  cc_uah_remainder_q15 += ccVal * (int32_t)(((8.44f * CC_PERIOD_MS * 32768.0f) / 3600.0f) + 0.5f);
+  cc_uah = cc_uah_remainder_q15 / 32768L;
+  cc_uah_remainder_q15 -= cc_uah * 32768L;
+  eeprom_data.current_charge_level += cc_uah;
+
+  if (eeprom_data.full_discharge_seen)
+  {
+    if (eeprom_data.current_charge_level > (int32_t)PACK_CAPACITY_UPPER_BOUND_UAH)
+      eeprom_data.current_charge_level = (int32_t)PACK_CAPACITY_UPPER_BOUND_UAH;
+
+    if (eeprom_data.current_charge_level > eeprom_data.total_pack_capacity)
+      eeprom_data.total_pack_capacity = eeprom_data.current_charge_level;
+  }
+  else if (eeprom_data.current_charge_level > eeprom_data.total_pack_capacity)
+  {
+    eeprom_data.current_charge_level = eeprom_data.total_pack_capacity;
+  }
+
+  if (eeprom_data.current_charge_level < 0)
+    eeprom_data.current_charge_level = 0;
+}
+
 /** @brief discard an ambiguous CC sample and re-arm ALERT before leaving a fault */
 static bool bms_resync_cc(void)
 {
