@@ -146,6 +146,7 @@ typedef enum
   DSN_WAIT_FRAME,
   DSN_TX_FRAME,
   DSN_WAIT_TX,
+  DSN_SLEEP_PENDING,
   DSN_SLEEP,
   DSN_POWER_CYCLE,
 } dsn_state_t;
@@ -376,6 +377,17 @@ void dsn_prot_mainloop(void)
       // hold off long enough for the vacuum to fully disconnect
       if (sw_timer_is_elapsed(&session_timer, POWER_CYCLE_MS))
         dsn_state = DSN_INIT;
+      break;
+
+    //------------------------------------------------------------------------
+    case DSN_SLEEP_PENDING:
+      // keep servicing the coulomb counter during the sleep handshake
+      if (sw_timer_is_elapsed(&wait_timer, 300))
+      {
+        sleep_flag = true;
+        dsn_state = DSN_SLEEP;
+        DSN_PRINT("PROT:SLEEP\r\n");
+      }
       break;
 
     //------------------------------------------------------------------------
@@ -1096,10 +1108,9 @@ static void build_trigger_response(uint8_t *out_data, uint16_t *out_len)
   *out_len = 6;
 }
 
-/** @brief enter DSN_SLEEP: set flags, drop precharge, snapshot charger state */
+/** @brief drop precharge and let the cleaner settle before sleep */
 static void handle_sleep(void)
 {
-  sleep_flag       = true;
   vacuum_connected = false;
   charger_at_sleep = dio_read(DIO_CHARGER_CONNECTED);
 
@@ -1108,11 +1119,8 @@ static void handle_sleep(void)
 
   port_pin_set_output_level(PRECHARGE_PIN, false);
   port_pin_set_output_level(MODE_BUTTON_PULLUP_ENABLE_PIN, false);
-  // restart the 512 ms watchdog window before the intentional 300 ms blocking delay
-  wdt_reset_count();
-  delay_ms(300);
-  dsn_state = DSN_SLEEP;
-  DSN_PRINT("PROT:SLEEP\r\n");
+  sw_timer_start(&wait_timer);
+  dsn_state = DSN_SLEEP_PENDING;
 }
 
 //-----------------------------------------------------------------------------

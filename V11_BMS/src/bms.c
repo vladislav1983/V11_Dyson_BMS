@@ -48,6 +48,8 @@ static void bms_set_error(enum BMS_ERROR_CODE code);
 #endif
 
 
+// poll before the next 250 ms sample if another flag keeps ALERT high
+#define SYS_STAT_POLL_MS  200u
 #define CC_PERIOD_MS      250L
 #define FILT_MS           500L
 #define FILT_Q8           (256L * CC_PERIOD_MS / FILT_MS)
@@ -79,6 +81,8 @@ static int16_t  pack_temperature = 0;
 static volatile bool process_bms_interrupt = false;
 static volatile bool bms_fault_pending = false;
 static bool cc_resync_pending = false;
+static uint8_t sys_stat_faults = 0;
+static sw_timer sys_stat_timer = 0;
 static volatile bool rtc_wakeup_flag = false;
 static struct rtc_module rtc_instance;
 
@@ -110,6 +114,8 @@ static void    pins_deinit(void);
 static void    interrupts_init(void);
 static bool    bms_read_temperature(int16_t *temperature);
 static void    bms_update_current(int16_t cc_raw);
+static bool    bms_service_sys_stat(void);
+static bool    bms_check_sys_stat(bool charging);
 static bool    bms_resync_cc(void);
 static bool    bms_get_cell_spread_mv(uint16_t *spread);
 static bool    bms_trigger_active(void);
@@ -189,45 +195,16 @@ void bms_interrupt_callback(void)
   process_bms_interrupt = true;
 }
 
-/** @brief servicing for the BQ7693 ALERT, updates current and charge level */
+/** @brief service ALERT even if a pending flag masks the next rising edge */
 void bms_interrupt_process(void)
 {
-  uint8_t sys_stat = 0;
-
-  // A failed read or acknowledgement leaves the sample ambiguous until fault recovery.
   if (cc_resync_pending)
     return;
 
-  if (true == process_bms_interrupt)
+  if (process_bms_interrupt || sw_timer_is_elapsed(&sys_stat_timer, SYS_STAT_POLL_MS))
   {
-    process_bms_interrupt = false;
-
-    if (!bq7693_read_register(SYS_STAT, 1, &sys_stat))
-    {
-      cc_resync_pending = true;
+    if (!bms_service_sys_stat())
       bms_force_fault(BMS_ERR_I2C_FAIL);
-    }
-    else if (sys_stat & 0x80)
-    {
-      // new coulomb counter sample ready
-      int16_t cc_raw = 0;
-
-      if (!bq7693_read_cc(&cc_raw))
-      {
-        cc_resync_pending = true;
-        bms_force_fault(BMS_ERR_I2C_FAIL);
-      }
-      else
-      {
-        bms_update_current(cc_raw);
-
-        if (!bq7693_write_register(SYS_STAT, STAT_CC_READY))
-        {
-          cc_resync_pending = true;
-          bms_force_fault(BMS_ERR_I2C_FAIL);
-        }
-      }
-    }
   }
 }
 
@@ -413,14 +390,96 @@ static void bms_update_current(int16_t cc_raw)
     eeprom_data.current_charge_level = 0;
 }
 
+/** @brief save faults and acknowledge only the events read from SYS_STAT */
+static bool bms_service_sys_stat(void)
+{
+  uint8_t status;
+  int16_t cc_raw;
+  uint8_t acknowledge;
+
+  process_bms_interrupt = false;
+  sw_timer_start(&sys_stat_timer);
+
+  if (!bq7693_read_register(SYS_STAT, 1, &status))
+  {
+    cc_resync_pending = true;
+    return false;
+  }
+
+  acknowledge = status & STAT_FLAGS;
+  sys_stat_faults |= acknowledge;
+
+  if ((status & STAT_CC_READY) && !cc_resync_pending)
+  {
+    if (!bq7693_read_cc(&cc_raw))
+    {
+      cc_resync_pending = true;
+      return false;
+    }
+
+    bms_update_current(cc_raw);
+    acknowledge |= STAT_CC_READY;
+  }
+
+  if (acknowledge && !bq7693_write_register(SYS_STAT, acknowledge))
+  {
+    // a counted sample may still be latched after a failed write
+    cc_resync_pending = true;
+    return false;
+  }
+
+  return true;
+}
+
+/**
+ * @brief evaluate all pending faults before allowing a power path
+ * @param charging  allow recovery from undervoltage through the charge path
+ * @return true if the status permits the requested operation
+ */
+static bool bms_check_sys_stat(bool charging)
+{
+  if (!bms_service_sys_stat())
+  {
+    bms_set_error(BMS_ERR_I2C_FAIL);
+    return false;
+  }
+
+  uint8_t flags = sys_stat_faults;
+  sys_stat_faults = 0;
+
+  if (flags)
+  {
+    BMS_PRINT("BMS:SYS_STAT=0x%02X\r\n", flags);
+
+    if (flags & STAT_OCD)
+      bms_set_error(BMS_ERR_OVERCURRENT);
+
+    if (flags & STAT_SCD)
+      bms_set_error(BMS_ERR_SHORTCIRCUIT);
+
+    if (!charging && (flags & STAT_UV))
+      bms_set_error(BMS_ERR_UNDERVOLTAGE);
+
+    if (flags & STAT_OV)
+      bms_set_error(BMS_ERR_OVERVOLTAGE);
+
+    if (flags & STAT_DEVICE_XREADY)
+      bms_set_error(BMS_ERR_I2C_FAIL);
+  }
+
+  if (eeprom_data.imbalance_locked)
+    bms_set_error(BMS_ERR_CELL_IMBALANCE);
+
+  return !bms_fault_pending && bms_error == BMS_ERR_NONE;
+}
+
 /** @brief discard an ambiguous CC sample and re-arm ALERT before leaving a fault */
 static bool bms_resync_cc(void)
 {
   if (!cc_resync_pending)
     return true;
 
-  // CC_READY holds ALERT high until cleared. Do not integrate this sample again:
-  // the original acknowledgement may have failed after the charge was counted.
+  // discard the ambiguous sample once before resuming the counter
   if (!bq7693_write_register(SYS_STAT, STAT_CC_READY))
     return false;
 
@@ -668,7 +727,6 @@ static bool bms_get_cell_spread_mv(uint16_t *spread)
 static bool bms_is_safe_to_discharge(void)
 {
   uint16_t *cell_voltages = NULL;
-  uint8_t sys_stat = 0;
   bool result;
 
   system_interrupt_enter_critical_section();
@@ -716,48 +774,8 @@ static bool bms_is_safe_to_discharge(void)
       bms_set_error(BMS_ERR_PACK_UNDERTEMP);
       BMS_PRINT("%s: Pack undertemp %d 'C, min %d\r\n", __FUNCTION__ , pack_temperature / 10, MIN_PACK_DISCHARGE_TEMP);
     }
-    result = bq7693_read_register(SYS_STAT, 1, &sys_stat);
 
-    if (!result)
-      bms_set_error(BMS_ERR_I2C_FAIL);
-  }
-
-  if (result && (sys_stat & STAT_FLAGS))
-  {
-    BMS_PRINT("%s: SYS_STAT=0x%02X\r\n", __FUNCTION__, sys_stat);
-    result = bq7693_write_register(SYS_STAT, sys_stat & STAT_FLAGS);
-
-    if (!result)
-      bms_set_error(BMS_ERR_I2C_FAIL);
-  }
-
-  if (result)
-  {
-    if (sys_stat & STAT_OCD)
-    {
-      bms_set_error(BMS_ERR_OVERCURRENT);
-      BMS_PRINT("%s: BMS IC Overcurrent Trip\r\n", __FUNCTION__);
-    }
-
-    if (sys_stat & STAT_SCD)
-    {
-      bms_set_error(BMS_ERR_SHORTCIRCUIT);
-      BMS_PRINT("%s: BMS IC Short Circuit Trip\r\n", __FUNCTION__);
-    }
-
-    if (sys_stat & STAT_UV)
-    {
-      bms_set_error(BMS_ERR_UNDERVOLTAGE);
-      BMS_PRINT("%s: BMS IC Undervoltage Trip\r\n", __FUNCTION__);
-    }
-
-    if (sys_stat & STAT_DEVICE_XREADY)
-      bms_set_error(BMS_ERR_I2C_FAIL);
-
-    if (eeprom_data.imbalance_locked)
-      bms_set_error(BMS_ERR_CELL_IMBALANCE);
-
-    result = (bms_error == BMS_ERR_NONE);
+    result = bms_check_sys_stat(false);
   }
 
   return result;
@@ -770,11 +788,11 @@ static bool bms_is_safe_to_discharge(void)
 static bool bms_is_safe_to_charge(uint16_t full_threshold_mv, bool *pack_full)
 {
   uint16_t *cell_voltages = NULL;
-  uint8_t sys_stat = 0;
   bool result;
 
   if (pack_full != NULL)
     *pack_full = false;
+
   system_interrupt_enter_critical_section();
   result = !bms_fault_pending;
 
@@ -815,44 +833,16 @@ static bool bms_is_safe_to_charge(uint16_t full_threshold_mv, bool *pack_full)
     else if (pack_temperature < MIN_PACK_CHARGE_TEMP * 10)
       bms_set_error(BMS_ERR_PACK_UNDERTEMP);
 
-    result = bq7693_read_register(SYS_STAT, 1, &sys_stat);
-
-    if (!result)
-      bms_set_error(BMS_ERR_I2C_FAIL);
+    result = bms_check_sys_stat(true);
   }
 
-  if (result && (sys_stat & STAT_FLAGS))
+  if (result && pack_full != NULL)
   {
-    BMS_PRINT("%s: SYS_STAT=0x%02X\r\n", __FUNCTION__, sys_stat);
-    result = bq7693_write_register(SYS_STAT, sys_stat & STAT_FLAGS);
-
-    if (!result)
-      bms_set_error(BMS_ERR_I2C_FAIL);
-  }
-
-  if (result)
-  {
-    if (sys_stat & STAT_OCD)
-      bms_set_error(BMS_ERR_OVERCURRENT);
-
-    if (sys_stat & STAT_OV)
-      bms_set_error(BMS_ERR_OVERVOLTAGE);
-
-    if (sys_stat & STAT_DEVICE_XREADY)
-      bms_set_error(BMS_ERR_I2C_FAIL);
-
-    if (eeprom_data.imbalance_locked)
-      bms_set_error(BMS_ERR_CELL_IMBALANCE);
-
-    if (pack_full != NULL)
+    for (uint8_t i = 0; i < PACK_CELL_COUNT; ++i)
     {
-      for (uint8_t i = 0; i < PACK_CELL_COUNT; ++i)
-      {
-        if (cell_voltages[i] >= full_threshold_mv)
-          *pack_full = true;
-      }
+      if (cell_voltages[i] >= full_threshold_mv)
+        *pack_full = true;
     }
-    result = (bms_error == BMS_ERR_NONE);
   }
 
   return result;
@@ -870,7 +860,7 @@ static bool bms_set_charge_enabled(bool enabled)
   }
   else
   {
-    result = !bms_fault_pending && bq7693_enable_charge();
+    result = !bms_fault_pending && bms_check_sys_stat(true) && bq7693_enable_charge();
     port_pin_set_output_level(ENABLE_CHARGE_PIN, result);
 
     if (result && bms_fault_pending)
@@ -887,7 +877,7 @@ static bool bms_set_charge_enabled(bool enabled)
 /** @brief enable or disable the discharge path */
 static bool bms_set_discharge_enabled(bool enabled)
 {
-  bool result = enabled ? !bms_fault_pending && bq7693_enable_discharge() : bq7693_disable_discharge();
+  bool result = enabled ? !bms_fault_pending && bms_check_sys_stat(false) && bq7693_enable_discharge() : bq7693_disable_discharge();
 
   if (enabled && result && bms_fault_pending)
   {
@@ -916,22 +906,25 @@ static void bms_handle_idle(void)
     bool vacuum_connected = dsn_prot_get_vacuum_connected();
     bool trigger_pressed  = bms_trigger_active();
 
-    if (vacuum_connected && !vacuum_was_connected)
+    if (vacuum_connected && !vacuum_was_connected && !dio_read(DIO_CHARGER_CONNECTED))
     {
-      if (bms_is_safe_to_discharge())
+      if (!bms_is_safe_to_discharge())
       {
-        sw_timer_delay_ms(300);
+        bms_state = BMS_FAULT;
+        break;
+      }
 
-        if (bms_fault_pending)
-          break;
+      sw_timer_delay_ms(300);
 
-        vacuum_connected = dsn_prot_get_vacuum_connected();
+      if (bms_fault_pending)
+        break;
 
-        if (vacuum_connected && !bms_set_discharge_enabled(true))
-        {
-          bms_force_fault(BMS_ERR_I2C_FAIL);
-          break;
-        }
+      vacuum_connected = dsn_prot_get_vacuum_connected();
+
+      if (vacuum_connected && !dio_read(DIO_CHARGER_CONNECTED) && !bms_set_discharge_enabled(true))
+      {
+        bms_force_fault(BMS_ERR_I2C_FAIL);
+        break;
       }
     }
     vacuum_was_connected = vacuum_connected;
@@ -1780,6 +1773,7 @@ static void bms_leave_standby(void)
   extint_chan_disable_callback(4, EXTINT_CALLBACK_TYPE_DETECT);
   extint_chan_disable_callback(6, EXTINT_CALLBACK_TYPE_DETECT);
   extint_chan_enable_callback(8, EXTINT_CALLBACK_TYPE_DETECT);
+  process_bms_interrupt = true;
 
   bms_wdt_init();
 }

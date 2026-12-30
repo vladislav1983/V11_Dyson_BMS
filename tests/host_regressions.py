@@ -139,6 +139,26 @@ int main(void)
 """
 
 
+def safety_source():
+    bms = read_source("bms.c")
+    types = re.search(r"(?ms)^enum BMS_STATE.*?^enum BMS_ERROR_CODE.*?^};", read_source("bms.h"))
+    page = re.search(r"(?ms)^struct eeprom_data\n\{.*?^};", read_source("eeprom_handler.h"))
+    handlers = (
+        "bms_set_error", "bms_force_fault", "bms_update_current", "bms_service_sys_stat",
+        "bms_check_sys_stat", "bms_resync_cc", "bms_interrupt_callback", "bms_interrupt_process",
+        "bms_is_safe_to_discharge", "bms_is_safe_to_charge",
+        "bms_set_charge_enabled", "bms_set_discharge_enabled",
+    )
+    return "\n".join((
+        types.group(), page.group(),
+        "static enum BMS_STATE bms_state;",
+        "static enum BMS_ERROR_CODE bms_error;",
+        "static struct eeprom_data eeprom_data;",
+        *re.findall(r"^#define (?:SYS_STAT_POLL_MS|CC_PERIOD_MS|FILT_MS|FILT_Q8)\s+[^\n]+", bms, re.MULTILINE),
+        *(definition(bms, name) for name in handlers),
+    ))
+
+
 def main():
     cc = shlex.split(os.environ.get("CC", "cc"))
     with tempfile.TemporaryDirectory(prefix="dyson-host-tests-") as directory:
@@ -150,12 +170,13 @@ def main():
             check=True,
         )
         subprocess.run([str(binary)], check=True)
-        driver = Path(__file__).with_name("check_bq7693.c")
-        subprocess.run(
-            [*cc, "-std=c99", "-Wall", "-Wextra", "-Werror", "-I", str(SRC),
-             str(driver), "-o", str(binary)], check=True,
-        )
-        subprocess.run([str(binary)], check=True)
+        (Path(directory) / "safety.inc").write_text(safety_source(), encoding="utf-8")
+        for fixture in ("check_bq7693.c", "check_safety.c"):
+            subprocess.run(
+                [*cc, "-std=c99", "-Wall", "-Wextra", "-Werror", "-I", str(SRC), "-I", directory,
+                 str(Path(__file__).with_name(fixture)), "-o", str(binary)], check=True,
+            )
+            subprocess.run([str(binary)], check=True, timeout=10)
 
 
 if __name__ == "__main__":

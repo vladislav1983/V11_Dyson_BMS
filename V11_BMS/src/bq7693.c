@@ -85,8 +85,9 @@ bool bq7693_init(void)
   if (!bq7693_write_register(CC_CFG, 0x19) || !bq7693_write_register(SYS_CTRL2, 0x40) || !bq7693_write_register(SYS_CTRL1, 0x10))
     return false;
 
-  bq7693_configured = bq7693_read_register(SYS_STAT, 1, &scratch1) && bq7693_write_register(SYS_STAT, scratch1);
-  return bq7693_configured;
+  // leave pending alerts for the first BMS status check
+  bq7693_configured = true;
+  return true;
 }
 
 /**
@@ -226,16 +227,12 @@ static uint8_t bq7693_calc_checksum(uint8_t inCrc, uint8_t inData)
 #define SYS_CTRL2_DSG_ON  0x02
 #define SYS_CTRL2_CHG_ON  0x01
 
-/** @brief clear SYS_STAT errors and turn the charge FET on */
+/** @brief turn the charge FET on after the BMS checks the alerts */
 bool bq7693_enable_charge(void)
 {
-  uint8_t scratch = 0;
   uint8_t ctrl2 = 0;
 
-  if (!bq7693_configured || !bq7693_read_register(SYS_STAT, 1, &scratch) || !bq7693_write_register(SYS_STAT, scratch & STAT_FLAGS))
-    return false;
-
-  if (!bq7693_read_register(SYS_CTRL2, 1, &ctrl2))
+  if (!bq7693_configured || !bq7693_read_register(SYS_CTRL2, 1, &ctrl2))
     return false;
 
   return bq7693_write_register(SYS_CTRL2, ctrl2 | SYS_CTRL2_CC_EN | SYS_CTRL2_CHG_ON);
@@ -252,10 +249,9 @@ bool bq7693_disable_charge(void)
   return bq7693_write_register(SYS_CTRL2, ctrl2 & ~SYS_CTRL2_CHG_ON);
 }
 
-/** @brief configure protection, clear errors and turn the discharge FET on */
+/** @brief configure protection and turn the discharge FET on */
 bool bq7693_enable_discharge(void)
 {
-  uint8_t scratch = 0;
   uint8_t ctrl2 = 0;
   bool result;
   bool protect2_restored;
@@ -271,12 +267,6 @@ bool bq7693_enable_discharge(void)
 
   if (result)
     result = bq7693_write_register(PROTECT2, 0x04);
-
-  if (result)
-    result = bq7693_read_register(SYS_STAT, 1, &scratch);
-
-  if (result)
-    result = bq7693_write_register(SYS_STAT, scratch & STAT_FLAGS);
 
   if (result)
     result = bq7693_read_register(SYS_CTRL2, 1, &ctrl2);
