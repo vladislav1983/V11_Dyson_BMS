@@ -14,27 +14,28 @@ Check the electronics inside the battery before flashing. The firmware needs an
 **ATSAMD20E15 MCU**, a **BQ7693003 BMS frontend** (I2C address `0x08`), and
 **7 cells in series (7S)**.
 
-| Battery | Trigger setting |
-|---------|-----------------|
-| V11, click-in or screw-in | `TRIGGER_TOGGLE_MODE=0` (hold to run) |
-| V15 with the hardware above | `TRIGGER_TOGGLE_MODE=0` |
-| V12 with the hardware above | `TRIGGER_TOGGLE_MODE=1` (press to run/stop; hold 1 second to stop) |
-
-`TRIGGER_TOGGLE_MODE=2` is an experimental, opt-in hybrid: a short tap toggles
-continuous running; holding for at least 400 ms runs only until release.
-After docking, disconnection, fault, or sleep, a new press is required after
-a release is observed in an eligible state. The default remains mode 0.
-Run `python3 tests/test_trigger.py` from the repository root for host tests of
-all three modes. The suite also exercises mode 2 through the BMS motor-request
-handlers with simulated inputs (docking, held reconnect, and a fault during
-startup). It does not exercise the wire protocol or replace hardware validation.
-
-
+Check these components on V11 click-in and screw-in packs and on V15 packs.
 The model name alone does not guarantee compatibility. V10 boards, LPC804-based
 boards, and motor controllers are not supported.
 
 Settings are in [config.h](V11_BMS/src/config.h). UART logging is enabled by
 default through `SERIAL_DEBUG=1` and `PROT_DEBUG_PRINT=1`.
+
+### Trigger modes
+
+| `TRIGGER_TOGGLE_MODE` | Behavior |
+|-----------------------|----------|
+| `0` (momentary) | Hold the trigger to run. Release it to stop. |
+| `2` (hybrid, default) | A tap shorter than 400 ms toggles continuous running. Hold for 400 ms or longer and the motor stops on release. |
+
+In hybrid mode the motor can keep running after you release the trigger.
+After docking, disconnection, a fault, or sleep, the firmware must detect a
+released trigger while the vacuum is connected and off the charger before it
+accepts a new press.
+
+Run `python3 tests/test_trigger.py` from the repository root to test both modes.
+The hybrid tests also simulate docking, reconnecting with the trigger held,
+and a fault during startup. They do not exercise the wire protocol or hardware.
 
 ## Get the firmware
 

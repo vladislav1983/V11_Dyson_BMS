@@ -508,7 +508,7 @@ static void bms_set_error(enum BMS_ERROR_CODE code)
 static bool bms_trigger_active(void)
 {
   bool pressed = dio_read(DIO_TRIGGER_PRESSED);
-#if TRIGGER_TOGGLE_MODE != 0
+#if TRIGGER_TOGGLE_MODE == 2
   bool enabled = dsn_prot_get_vacuum_connected() && (bms_state == BMS_IDLE || bms_state == BMS_VACUUM_RUNNING);
   enabled = enabled && !bms_fault_pending && !dio_read(DIO_CHARGER_CONNECTED);
   return trigger_update(pressed, enabled, sw_timer_now_ms());
@@ -1208,7 +1208,7 @@ static void bms_handle_fault(void)
   uint8_t  blink_idx = 0;
   uint32_t phase_ms  = 0;
 
-  // factory-reset gesture state (raw trigger edges, safe in V12 toggle mode)
+  // count physical trigger presses independently of the hybrid latch
   uint8_t  reset_count   = 0;
   bool     reset_prev    = dio_read(DIO_TRIGGER_PRESSED);
   sw_timer reset_timeout = 0;
@@ -1353,9 +1353,7 @@ static void bms_handle_fault(void)
 /** @brief charger connected: evaluate the pack and start charging or report full */
 static void bms_handle_charger_connected(void)
 {
-  // clear any pre-existing trigger intent on plug-in, without this the
-  // dsn-protocol trigger_state or the V12 toggle latch could survive the
-  // charge cycle and start the motor when the charger is later removed
+  // clear both motor requests so unplugging the charger cannot restart the motor
   dsn_prot_set_trigger(false);
   trigger_reset(dio_read(DIO_TRIGGER_PRESSED));
 
@@ -1372,7 +1370,7 @@ static void bms_handle_charger_connected(void)
 /** @brief charger present but not charging: standby with periodic top-up checks */
 static void bms_handle_charger_connected_not_charging(void)
 {
-  // Drop the V12 latch before standby and resynchronize the button.
+  // clear the hybrid latch before standby
   trigger_reset(dio_read(DIO_TRIGGER_PRESSED));
 
   leds_blink_leds(2000);

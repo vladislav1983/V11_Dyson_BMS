@@ -82,7 +82,7 @@ static bool dio_debounce(uint8_t value, uint8_t *value_old, uint8_t *debounced_v
  * first dio_read() returns the truth, then starts the periodic task timer,
  * without seeding, every input reads as 0 until the first mainloop tick,
  * which is long enough for an early consumer (e.g. bms_trigger_active() in
- * toggle mode) to see a phantom 0→1 transition
+ * hybrid mode) to see a phantom 0→1 transition
  */
 void dio_init(void)
 {

@@ -158,13 +158,16 @@ static void check_status(void)
   assert(!bms_set_discharge_enabled(true) && !discharge_on);
 }
 
-static void check_toggle_recovery(bool hold)
+static void check_hybrid_recovery(bool hold)
 {
   now_ms = 1;
   bms_state = BMS_IDLE;
+  pressed = false;
   trigger_reset(false);
+  assert(!bms_trigger_active());
   pressed = true;
   assert(bms_trigger_active());
+  now_ms += 50;
   pressed = false;
   motor_request = bms_trigger_active();
   assert(motor_request);
@@ -236,8 +239,8 @@ static void check_ship(void)
 int main(void)
 {
   check_status();
-  check_toggle_recovery(false);
-  check_toggle_recovery(true);
+  check_hybrid_recovery(false);
+  check_hybrid_recovery(true);
   check_fault_escalation();
   bms_fault_pending = false;
   eeprom_valid = false;

@@ -181,7 +181,7 @@ def main():
         for fixture in ("check_bq7693.c", "check_safety.c", "check_eeprom.c"):
             subprocess.run(
                 [*cc, "-std=c99", "-Wall", "-Wextra", "-Werror", "-I", str(SRC), "-I", directory,
-                 "-DTRIGGER_TOGGLE_MODE=1", str(SRC / "trigger.c"),
+                 "-DTRIGGER_TOGGLE_MODE=2", str(SRC / "trigger.c"),
                  str(Path(__file__).with_name(fixture)), "-o", str(binary)], check=True,
             )
             subprocess.run([str(binary)], check=True, timeout=10)

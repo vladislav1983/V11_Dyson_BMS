@@ -1,15 +1,45 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * trigger.h
+ *
+ * Created: 11-Dec-26
+ * Author : Vladislav Gyurov
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ */
+
 #ifndef TRIGGER_H_
 #define TRIGGER_H_
 
+/*-----------------------------------------------------------------------------
+  INCLUDE FILES
+---------------------------------------------------------------------------- */
 #include <stdbool.h>
 #include <stdint.h>
 
-/* Update the request from one debounced sample. The firmware clock skips 0
- * on wrap. Only the BMS main loop calls these functions. */
-bool trigger_update(bool pressed, bool enabled, uint32_t now_ms);
+/*-----------------------------------------------------------------------------
+  DEFINITION OF GLOBAL TYPES
+-----------------------------------------------------------------------------*/
 
-/* Discard any latched request and synchronize with the current pin level. */
-void trigger_reset(bool pressed);
+/*-----------------------------------------------------------------------------
+  DEFINITION OF GLOBAL MACROS/#DEFINES
+-----------------------------------------------------------------------------*/
 
-#endif
+/*-----------------------------------------------------------------------------
+  DECLARATION OF GLOBAL VARIABLES
+-----------------------------------------------------------------------------*/
+
+/*-----------------------------------------------------------------------------
+  DECLARATION OF GLOBAL CONSTANTS
+-----------------------------------------------------------------------------*/
+
+/*-----------------------------------------------------------------------------
+  DECLARATION OF GLOBAL FUNCTIONS
+-----------------------------------------------------------------------------*/
+// Call only from the BMS main loop.
+extern void trigger_reset(bool pressed);
+extern bool trigger_update(bool pressed, bool enabled, uint32_t now_ms);
+
+/*-----------------------------------------------------------------------------
+  END OF MODULE DEFINITION FOR MULTIPLE INCLUSION
+-----------------------------------------------------------------------------*/
+
+#endif /* TRIGGER_H_ */
