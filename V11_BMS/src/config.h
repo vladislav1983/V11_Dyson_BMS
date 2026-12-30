@@ -10,7 +10,7 @@
 #define CONFIG_H_
 
 // firmware version reported by the Dyson protocol
-#define FIRMWARE_VERSION_STR                "V11-BMS-1.0.1"
+#define FIRMWARE_VERSION_STR                "V11-BMS-1.0.2"
 
 // pin assignments
 #define LED_ERR_RIGHT                       PIN_PA00
