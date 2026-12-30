@@ -150,6 +150,12 @@ def main():
             check=True,
         )
         subprocess.run([str(binary)], check=True)
+        driver = Path(__file__).with_name("check_bq7693.c")
+        subprocess.run(
+            [*cc, "-std=c99", "-Wall", "-Wextra", "-Werror", "-I", str(SRC),
+             str(driver), "-o", str(binary)], check=True,
+        )
+        subprocess.run([str(binary)], check=True)
 
 
 if __name__ == "__main__":

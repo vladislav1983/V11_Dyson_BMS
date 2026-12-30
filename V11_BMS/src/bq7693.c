@@ -11,6 +11,7 @@
 #include <string.h>
 
 #define BQ7693_MAX_READ_LENGTH  16u
+#define BQ7693_I2C_ATTEMPTS     3u
 
 static bool bq7693_i2c_init(void);
 static uint8_t bq7693_calc_checksum(uint8_t inCrc, uint8_t data);
@@ -21,6 +22,8 @@ static int bq7693_adc_gain = 0;       // in uV/LSB
 static int8_t bq7693_adc_offset = 0;  // in mV
 
 static struct i2c_master_module i2c_master_instance;
+static bool bq7693_i2c_ready = false;
+static bool bq7693_configured = false;
 
 /** @brief bring up I²C master on SERCOM1 for BQ7693 traffic */
 static bool bq7693_i2c_init(void)
@@ -30,7 +33,7 @@ static bool bq7693_i2c_init(void)
   i2c_master_get_config_defaults(&config_i2c_master);
   config_i2c_master.buffer_timeout            = BQ7693_TIMEOUT;
   config_i2c_master.unknown_bus_state_timeout = BQ7693_TIMEOUT;
-  config_i2c_master.inactive_timeout          = BQ7693_TIMEOUT;
+  config_i2c_master.inactive_timeout          = I2C_MASTER_INACTIVE_TIMEOUT_DISABLED;
   config_i2c_master.pinmux_pad0               = PINMUX_PA16C_SERCOM1_PAD0;
   config_i2c_master.pinmux_pad1               = PINMUX_PA17C_SERCOM1_PAD1;
   config_i2c_master.scl_low_timeout           = true;
@@ -48,7 +51,10 @@ bool bq7693_init(void)
   uint8_t scratch1 = 0;
   uint8_t scratch2 = 0;
 
-  if (!bq7693_i2c_init() || !bq7693_write_register(SYS_CTRL2, 0x00))
+  bq7693_configured = false;
+  bq7693_i2c_ready = bq7693_i2c_init();
+
+  if (!bq7693_i2c_ready || !bq7693_write_register(SYS_CTRL2, 0x00))
     return false;
 
   if (!bq7693_read_register(ADCOFFSET, 1, &scratch1))
@@ -79,7 +85,8 @@ bool bq7693_init(void)
   if (!bq7693_write_register(CC_CFG, 0x19) || !bq7693_write_register(SYS_CTRL2, 0x40) || !bq7693_write_register(SYS_CTRL1, 0x10))
     return false;
 
-  return bq7693_read_register(SYS_STAT, 1, &scratch1) && bq7693_write_register(SYS_STAT, scratch1);
+  bq7693_configured = bq7693_read_register(SYS_STAT, 1, &scratch1) && bq7693_write_register(SYS_STAT, scratch1);
+  return bq7693_configured;
 }
 
 /**
@@ -92,30 +99,28 @@ bool bq7693_init(void)
 bool bq7693_read_register(uint8_t addr, size_t len, uint8_t *buf)
 {
   uint8_t raw[BQ7693_MAX_READ_LENGTH * 2u];
-  uint16_t timeout = 0;
   bool result = false;
-  bool eic_was_enabled = false;
+  bool eic_was_enabled;
 
-  if (buf != NULL && len > 0 && len <= BQ7693_MAX_READ_LENGTH)
+  if (!bq7693_i2c_ready || buf == NULL || len == 0 || len > BQ7693_MAX_READ_LENGTH)
+    return false;
+
+  eic_was_enabled = system_interrupt_is_enabled(SYSTEM_INTERRUPT_MODULE_EIC);
+
+  if (eic_was_enabled)
+    system_interrupt_disable(SYSTEM_INTERRUPT_MODULE_EIC);
+
+  // restart at the register address after a bus or CRC error
+  for (uint8_t attempt = 0; !result && attempt < BQ7693_I2C_ATTEMPTS; ++attempt)
   {
     struct i2c_master_packet packet = { .address = BQ7693_ADDR, .data_length = 1, .data = &addr };
-    eic_was_enabled = system_interrupt_is_enabled(SYSTEM_INTERRUPT_MODULE_EIC);
 
-    if (eic_was_enabled)
-      system_interrupt_disable(SYSTEM_INTERRUPT_MODULE_EIC);
+    if (i2c_master_write_packet_wait(&i2c_master_instance, &packet) != STATUS_OK)
+      continue;
 
-    while (i2c_master_write_packet_wait(&i2c_master_instance, &packet) != STATUS_OK && timeout++ < BQ7693_TIMEOUT);
-    result = (timeout <= BQ7693_TIMEOUT);
-
-    if (result)
-    {
-      packet.data_length = len * 2u;
-      packet.data = raw;
-      timeout = 0;
-
-      while (i2c_master_read_packet_wait(&i2c_master_instance, &packet) != STATUS_OK && timeout++ < BQ7693_TIMEOUT);
-      result = (timeout <= BQ7693_TIMEOUT);
-    }
+    packet.data_length = len * 2u;
+    packet.data = raw;
+    result = (i2c_master_read_packet_wait(&i2c_master_instance, &packet) == STATUS_OK);
 
     for (size_t i = 0; result && i < len; ++i)
     {
@@ -126,14 +131,17 @@ bool bq7693_read_register(uint8_t addr, size_t len, uint8_t *buf)
 
       crc = bq7693_calc_checksum(crc, raw[i * 2u]);
       result = (crc == raw[i * 2u + 1u]);
-
-      if (result)
-        buf[i] = raw[i * 2u];
     }
   }
 
   if (eic_was_enabled)
     system_interrupt_enable(SYSTEM_INTERRUPT_MODULE_EIC);
+
+  if (result)
+  {
+    for (size_t i = 0; i < len; ++i)
+      buf[i] = raw[i * 2u];
+  }
 
   return result;
 }
@@ -146,8 +154,13 @@ bool bq7693_read_register(uint8_t addr, size_t len, uint8_t *buf)
  */
 bool bq7693_write_register(uint8_t addr, uint8_t value)
 {
-  uint16_t timeout = 0;
-  bool result = true;
+  // status acknowledgements and ordered SHIP writes must not be replayed
+  uint8_t attempts = (addr == SYS_STAT || (addr == SYS_CTRL1 && (value & 0x03u))) ? 1u : BQ7693_I2C_ATTEMPTS;
+  bool result = false;
+
+  if (!bq7693_i2c_ready)
+    return false;
+
   bool eic_was_enabled = system_interrupt_is_enabled(SYSTEM_INTERRUPT_MODULE_EIC);
 
   if (eic_was_enabled)
@@ -170,14 +183,8 @@ bool bq7693_write_register(uint8_t addr, uint8_t value)
     .data = buf
   };
 
-  while (i2c_master_write_packet_wait(&i2c_master_instance, &packet) != STATUS_OK)
-  {
-    if (timeout++ == BQ7693_TIMEOUT)
-    {
-      result = false;
-      break;
-    }
-  }
+  for (uint8_t attempt = 0; !result && attempt < attempts; ++attempt)
+    result = (i2c_master_write_packet_wait(&i2c_master_instance, &packet) == STATUS_OK);
 
   if (eic_was_enabled)
     system_interrupt_enable(SYSTEM_INTERRUPT_MODULE_EIC);
@@ -225,7 +232,7 @@ bool bq7693_enable_charge(void)
   uint8_t scratch = 0;
   uint8_t ctrl2 = 0;
 
-  if (!bq7693_read_register(SYS_STAT, 1, &scratch) || !bq7693_write_register(SYS_STAT, scratch & STAT_FLAGS))
+  if (!bq7693_configured || !bq7693_read_register(SYS_STAT, 1, &scratch) || !bq7693_write_register(SYS_STAT, scratch & STAT_FLAGS))
     return false;
 
   if (!bq7693_read_register(SYS_CTRL2, 1, &ctrl2))
@@ -250,9 +257,14 @@ bool bq7693_enable_discharge(void)
 {
   uint8_t scratch = 0;
   uint8_t ctrl2 = 0;
-  bool result = bq7693_write_register(SYS_CTRL1, 0x10);
+  bool result;
   bool protect2_restored;
   bool protect1_restored;
+
+  if (!bq7693_configured)
+    return false;
+
+  result = bq7693_write_register(SYS_CTRL1, 0x10);
 
   if (result)
     result = bq7693_write_register(PROTECT1, 0x9F);
@@ -274,9 +286,9 @@ bool bq7693_enable_discharge(void)
 
   protect2_restored = bq7693_write_register(PROTECT2, 0x04);
   protect1_restored = bq7693_write_register(PROTECT1, 0x82);
-  result = result && protect2_restored && protect1_restored;
+  bq7693_configured = protect2_restored && protect1_restored;
 
-  return result;
+  return result && bq7693_configured;
 }
 
 /** @brief turn the discharge FET off, charge FET state preserved */
