@@ -172,7 +172,12 @@ def main():
         )
         subprocess.run([str(binary)], check=True)
         (Path(directory) / "safety.inc").write_text(safety_source(), encoding="utf-8")
-        for fixture in ("check_bq7693.c", "check_safety.c"):
+        eeprom = read_source("eeprom_handler.c")
+        page = re.search(r"(?ms)^struct eeprom_data\n\{.*?^};", read_source("eeprom_handler.h"))
+        # The fuse programmer accesses hardware directly and is stubbed by the fixture.
+        storage = eeprom[eeprom.index("volatile struct eeprom_data"):eeprom.index("int eeprom_fuses_set(")]
+        (Path(directory) / "eeprom.inc").write_text(page.group() + "\n" + storage.rsplit("/**", 1)[0], encoding="utf-8")
+        for fixture in ("check_bq7693.c", "check_safety.c", "check_eeprom.c"):
             subprocess.run(
                 [*cc, "-std=c99", "-Wall", "-Wextra", "-Werror", "-I", str(SRC), "-I", directory,
                  "-DTRIGGER_TOGGLE_MODE=1", str(SRC / "trigger.c"),

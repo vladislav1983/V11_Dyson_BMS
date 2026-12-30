@@ -10,6 +10,7 @@
 #ifndef EEPROM_H_
 #define EEPROM_H_
 
+#include <stdbool.h>
 #include <ctype.h>
 #include <inttypes.h>
 #include <string.h> //for memcpy
@@ -36,6 +37,7 @@ struct eeprom_data
 };
 
 extern int eeprom_init(void);
+extern bool eeprom_is_ready(void);
 extern int eeprom_read(void);
 extern int eeprom_write(void);
 extern int eeprom_fuses_set(void);

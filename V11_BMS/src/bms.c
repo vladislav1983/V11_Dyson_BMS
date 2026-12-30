@@ -472,6 +472,9 @@ static bool bms_check_sys_stat(bool charging)
   if (eeprom_data.imbalance_locked)
     bms_set_error(BMS_ERR_CELL_IMBALANCE);
 
+  if (!eeprom_is_ready())
+    bms_set_error(BMS_ERR_EEPROM_FAIL);
+
   return !bms_fault_pending && bms_error == BMS_ERR_NONE;
 }
 
@@ -1025,7 +1028,8 @@ static void bms_handle_sleep(void)
     return;
   }
 
-  if (eeprom_write() != 0)
+  // preserve a damaged page even when shutting down after an EEPROM fault
+  if (eeprom_is_ready() && eeprom_write() != 0)
   {
     bms_wdt_init();
     bms_force_fault(BMS_ERR_EEPROM_FAIL);
@@ -1225,7 +1229,7 @@ static void bms_handle_fault(void)
     wdt_reset_count();
     phase_ms += tick_ms;
 
-    if (outputs_off && bms_factory_reset_check(&reset_count, &reset_prev, &reset_timeout))
+    if (outputs_off && eeprom_is_ready() && bms_factory_reset_check(&reset_count, &reset_prev, &reset_timeout))
     {
       // imbalance-lock recovery clears only the lock flag
       if (eeprom_data.imbalance_locked)
@@ -1234,6 +1238,7 @@ static void bms_handle_fault(void)
 
         if (eeprom_write() != 0)
         {
+          eeprom_data.imbalance_locked = 1;
           bms_force_fault(BMS_ERR_EEPROM_FAIL);
           break;
         }

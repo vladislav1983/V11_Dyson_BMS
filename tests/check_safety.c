@@ -30,6 +30,8 @@ static bool fail_ack, charge_on, discharge_on;
 enum input { DIO_TRIGGER_PRESSED, DIO_CHARGER_CONNECTED };
 static bool pressed, docked, motor_request, press_during_fault;
 static bool fail_shutdown;
+static bool eeprom_valid = true;
+static bool eeprom_is_ready(void) { return eeprom_valid; }
 static uint16_t cells[7] = {3500,3500,3500,3500,3500,3500,3500};
 
 static void sw_timer_start(sw_timer *timer) { *timer = now_ms; }
@@ -195,6 +197,10 @@ int main(void)
   check_toggle_recovery(false);
   check_toggle_recovery(true);
   check_fault_escalation();
+  bms_fault_pending = false;
+  eeprom_valid = false;
+  assert(!bms_is_safe_to_charge(0, NULL) && bms_error == BMS_ERR_EEPROM_FAIL);
+  assert(!bms_is_safe_to_discharge() && bms_error == BMS_ERR_EEPROM_FAIL);
   puts("BMS safety: PASS");
   return 0;
 }
