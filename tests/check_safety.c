@@ -94,6 +94,20 @@ static void check_status(void)
   assert(samples == 2 && !status);
   bms_fault_pending = false;
   assert(!bms_is_safe_to_discharge() && bms_error == BMS_ERR_UNDERVOLTAGE);
+
+  status = STAT_OVRD_ALERT;
+  assert(!bms_is_safe_to_discharge() && bms_error == BMS_ERR_I2C_FAIL);
+  status = STAT_OVRD_ALERT | STAT_CC_READY;
+  bms_interrupt_callback();
+  bms_interrupt_process();
+  assert(!status && samples == 3);
+  assert(!bms_is_safe_to_charge(0, NULL) && bms_error == BMS_ERR_I2C_FAIL);
+  assert(bms_is_safe_to_charge(0, NULL));
+  status = STAT_OVRD_ALERT;
+  assert(!bms_set_charge_enabled(true) && !charge_on);
+  assert(bms_is_safe_to_discharge());
+  status = STAT_OVRD_ALERT;
+  assert(!bms_set_discharge_enabled(true) && !discharge_on);
 }
 
 int main(void)

@@ -463,7 +463,7 @@ static bool bms_check_sys_stat(bool charging)
     if (flags & STAT_OV)
       bms_set_error(BMS_ERR_OVERVOLTAGE);
 
-    if (flags & STAT_DEVICE_XREADY)
+    if (flags & (STAT_DEVICE_XREADY | STAT_OVRD_ALERT))
       bms_set_error(BMS_ERR_I2C_FAIL);
   }
 
