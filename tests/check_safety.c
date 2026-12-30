@@ -5,11 +5,18 @@
 #include <stdio.h>
 #define ASF_H
 #include "bq7693.h"
+#include "trigger.h"
 
 #define BMS_PRINT(...) ((void)0)
 #define system_interrupt_enter_critical_section() ((void)0)
 #define system_interrupt_leave_critical_section() ((void)0)
 #define port_pin_set_output_level(pin, level) ((void)0)
+#define leds_on() ((void)0)
+#define leds_off() ((void)0)
+#define leds_blink_leds_num(...) ((void)0)
+#define wdt_reset_count() ((void)0)
+#define eeprom_write() 0
+#define eeprom_write_defaults() 0
 
 typedef uint32_t sw_timer;
 static uint32_t now_ms = 1;
@@ -20,9 +27,25 @@ static int16_t pack_temperature;
 static uint8_t sys_stat_faults, status;
 static unsigned samples;
 static bool fail_ack, charge_on, discharge_on;
+enum input { DIO_TRIGGER_PRESSED, DIO_CHARGER_CONNECTED };
+static bool pressed, docked, motor_request, press_during_fault;
 static uint16_t cells[7] = {3500,3500,3500,3500,3500,3500,3500};
 
 static void sw_timer_start(sw_timer *timer) { *timer = now_ms; }
+static bool sw_timer_is_started(sw_timer *timer) { return *timer != 0; }
+static uint32_t sw_timer_now_ms(void) { return now_ms; }
+static void sw_timer_delay_ms(uint32_t ms)
+{
+  now_ms += ms;
+  assert(now_ms <= FAULT_SLEEP_TIMEOUT_MS + 100);
+
+  if (press_during_fault)
+    pressed = true;
+}
+
+static bool dio_read(enum input pin) { return pin == DIO_TRIGGER_PRESSED ? pressed : docked; }
+static bool dsn_prot_get_vacuum_connected(void) { return true; }
+static void dsn_prot_set_trigger(bool value) { motor_request = value; }
 static bool sw_timer_is_elapsed(sw_timer *timer, uint32_t ms) { return !*timer || now_ms - *timer >= ms; }
 static bool bms_read_temperature(int16_t *value) { *value = 250; return true; }
 uint16_t *bq7693_get_cell_voltages(void) { return cells; }
@@ -110,9 +133,36 @@ static void check_status(void)
   assert(!bms_set_discharge_enabled(true) && !discharge_on);
 }
 
+static void check_toggle_recovery(bool hold)
+{
+  now_ms = 1;
+  bms_state = BMS_IDLE;
+  trigger_reset(false);
+  pressed = true;
+  assert(bms_trigger_active());
+  pressed = false;
+  motor_request = bms_trigger_active();
+  assert(motor_request);
+  press_during_fault = hold;
+  bms_force_fault(BMS_ERR_OVERCURRENT);
+  bms_handle_fault();
+  assert(bms_state == BMS_IDLE && !motor_request && !bms_trigger_active());
+  pressed = false;
+  assert(!bms_trigger_active());
+  pressed = true;
+  assert(bms_trigger_active());
+  docked = true;
+  assert(!bms_trigger_active());
+  docked = false;
+  assert(!bms_trigger_active());
+  pressed = press_during_fault = false;
+}
+
 int main(void)
 {
   check_status();
+  check_toggle_recovery(false);
+  check_toggle_recovery(true);
   puts("BMS safety: PASS");
   return 0;
 }

@@ -148,6 +148,7 @@ def safety_source():
         "bms_check_sys_stat", "bms_resync_cc", "bms_interrupt_callback", "bms_interrupt_process",
         "bms_is_safe_to_discharge", "bms_is_safe_to_charge",
         "bms_set_charge_enabled", "bms_set_discharge_enabled",
+        "bms_trigger_active", "bms_factory_reset_check", "bms_handle_fault",
     )
     return "\n".join((
         types.group(), page.group(),
@@ -174,6 +175,7 @@ def main():
         for fixture in ("check_bq7693.c", "check_safety.c"):
             subprocess.run(
                 [*cc, "-std=c99", "-Wall", "-Wextra", "-Werror", "-I", str(SRC), "-I", directory,
+                 "-DTRIGGER_TOGGLE_MODE=1", str(SRC / "trigger.c"),
                  str(Path(__file__).with_name(fixture)), "-o", str(binary)], check=True,
             )
             subprocess.run([str(binary)], check=True, timeout=10)
