@@ -29,6 +29,7 @@ static unsigned samples;
 static bool fail_ack, charge_on, discharge_on;
 enum input { DIO_TRIGGER_PRESSED, DIO_CHARGER_CONNECTED };
 static bool pressed, docked, motor_request, press_during_fault;
+static bool fail_shutdown;
 static uint16_t cells[7] = {3500,3500,3500,3500,3500,3500,3500};
 
 static void sw_timer_start(sw_timer *timer) { *timer = now_ms; }
@@ -41,6 +42,9 @@ static void sw_timer_delay_ms(uint32_t ms)
 
   if (press_during_fault)
     pressed = true;
+
+  if (now_ms > 6000)
+    docked = false;
 }
 
 static bool dio_read(enum input pin) { return pin == DIO_TRIGGER_PRESSED ? pressed : docked; }
@@ -52,7 +56,7 @@ uint16_t *bq7693_get_cell_voltages(void) { return cells; }
 bool bq7693_enable_charge(void) { charge_on = true; return true; }
 bool bq7693_enable_discharge(void) { discharge_on = true; return true; }
 bool bq7693_disable_charge(void) { charge_on = false; return true; }
-bool bq7693_disable_discharge(void) { discharge_on = false; return true; }
+bool bq7693_disable_discharge(void) { discharge_on = fail_shutdown; return !fail_shutdown; }
 
 bool bq7693_read_register(uint8_t addr, size_t len, uint8_t *buf)
 {
@@ -158,11 +162,39 @@ static void check_toggle_recovery(bool hold)
   pressed = press_during_fault = false;
 }
 
+static void check_fault_escalation(void)
+{
+  bms_force_fault(BMS_ERR_CELL_IMBALANCE);
+  bms_fault_pending = false;
+  bms_force_fault(BMS_ERR_I2C_FAIL);
+  assert(bms_error == BMS_ERR_CELL_IMBALANCE && bms_fault_pending);
+  bms_fault_pending = false;
+  assert(bms_leave_fault(BMS_IDLE));
+
+  now_ms = 1;
+  docked = fail_shutdown = true;
+  bms_force_fault(BMS_ERR_OVERCURRENT);
+  bms_handle_fault();
+  assert(bms_state == BMS_SLEEP && bms_error == BMS_ERR_I2C_FAIL && !motor_request);
+  assert(now_ms >= FAULT_SLEEP_TIMEOUT_MS);
+  fail_shutdown = false;
+
+  now_ms = 1;
+  status = STAT_DEVICE_XREADY;
+  bms_force_fault(BMS_ERR_OVERCURRENT);
+  bms_handle_fault();
+  assert(bms_fault_pending && bms_error == BMS_ERR_I2C_FAIL);
+  bms_force_fault(BMS_ERR_UNDERVOLTAGE);
+  assert(!bms_leave_fault(BMS_IDLE));
+  assert(bms_state == BMS_FAULT && bms_error == BMS_ERR_I2C_FAIL);
+}
+
 int main(void)
 {
   check_status();
   check_toggle_recovery(false);
   check_toggle_recovery(true);
+  check_fault_escalation();
   puts("BMS safety: PASS");
   return 0;
 }

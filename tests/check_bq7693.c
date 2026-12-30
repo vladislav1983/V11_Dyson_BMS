@@ -65,6 +65,8 @@ int main(void)
   assert(!eic_enabled);
   failures = 0;
   assert(bq7693_init());
+  // the simulated register still reports both FETs on despite a write ACK
+  assert(!bq7693_disable_charge() && !bq7693_disable_discharge());
 
   eic_enabled = true;
   writes = reads = 0;

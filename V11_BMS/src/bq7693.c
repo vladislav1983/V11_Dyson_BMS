@@ -246,7 +246,10 @@ bool bq7693_disable_charge(void)
   if (!bq7693_read_register(SYS_CTRL2, 1, &ctrl2))
     return false;
 
-  return bq7693_write_register(SYS_CTRL2, ctrl2 & ~SYS_CTRL2_CHG_ON);
+  if (!bq7693_write_register(SYS_CTRL2, ctrl2 & ~SYS_CTRL2_CHG_ON))
+    return false;
+
+  return bq7693_read_register(SYS_CTRL2, 1, &ctrl2) && !(ctrl2 & SYS_CTRL2_CHG_ON);
 }
 
 /** @brief configure protection and turn the discharge FET on */
@@ -289,7 +292,10 @@ bool bq7693_disable_discharge(void)
   if (!bq7693_read_register(SYS_CTRL2, 1, &ctrl2))
     return false;
 
-  return bq7693_write_register(SYS_CTRL2, ctrl2 & ~SYS_CTRL2_DSG_ON);
+  if (!bq7693_write_register(SYS_CTRL2, ctrl2 & ~SYS_CTRL2_DSG_ON))
+    return false;
+
+  return bq7693_read_register(SYS_CTRL2, 1, &ctrl2) && !(ctrl2 & SYS_CTRL2_DSG_ON);
 }
 
 /**

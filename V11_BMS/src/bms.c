@@ -127,6 +127,8 @@ static bool    bms_set_discharge_enabled(bool enabled);
 static void    bms_handle_idle(void);
 static void    bms_handle_sleep(void);
 static void    bms_handle_vacuum_running(void);
+static bool    bms_disable_outputs(void);
+static bool    bms_leave_fault(enum BMS_STATE next_state);
 static void    bms_handle_fault(void);
 static void    bms_handle_charger_connected(void);
 static void    bms_handle_charger_connected_not_charging(void);
@@ -548,7 +550,7 @@ void bms_force_fault(enum BMS_ERROR_CODE code)
 {
   system_interrupt_enter_critical_section();
 
-  if (!bms_fault_pending || bms_error < code)
+  if ((!bms_fault_pending && bms_state != BMS_FAULT) || bms_error < code)
     bms_error = code;
 
   bms_state = BMS_FAULT;
@@ -1007,10 +1009,8 @@ static void bms_handle_sleep(void)
   trigger_reset(dio_read(DIO_TRIGGER_PRESSED));
   bms_wdt_deinit();
   serial_debug_send_message("BMS:GOING_TO_SLEEP\r\n");
-  bool charge_disabled = bms_set_charge_enabled(false);
-  bool discharge_disabled = bms_set_discharge_enabled(false);
 
-  if (!charge_disabled || !discharge_disabled)
+  if (!bms_disable_outputs())
   {
     bms_wdt_init();
     bms_force_fault(BMS_ERR_I2C_FAIL);
@@ -1110,22 +1110,52 @@ static void bms_handle_vacuum_running(void)
   }
 }
 
+/** @brief attempt both shutdowns even when the first one fails */
+static bool bms_disable_outputs(void)
+{
+  bool charge_disabled = bms_set_charge_enabled(false);
+  bool discharge_disabled = bms_set_discharge_enabled(false);
+
+  return charge_disabled && discharge_disabled;
+}
+
+/** @brief leave the fault state only if no new interrupt requested a fault */
+static bool bms_leave_fault(enum BMS_STATE next_state)
+{
+  bool recovered;
+
+  system_interrupt_enter_critical_section();
+  recovered = !bms_fault_pending;
+
+  if (recovered)
+  {
+    trigger_reset(dio_read(DIO_TRIGGER_PRESSED));
+    bms_error = BMS_ERR_NONE;
+    bms_state = next_state;
+  }
+
+  system_interrupt_leave_critical_section();
+  return recovered;
+}
+
 /** @brief fault: persist fault state, blink code and wait */
 static void bms_handle_fault(void)
 {
   enum BMS_ERROR_CODE original_error;
-  bool auto_recover;
   bool eeprom_dirty = false;
-  bool charge_disabled;
-  bool discharge_disabled;
+
+  system_interrupt_enter_critical_section();
+  original_error = bms_error;
+  bms_fault_pending = false;
+  system_interrupt_leave_critical_section();
 
   trigger_reset(dio_read(DIO_TRIGGER_PRESSED));
   dsn_prot_set_trigger(false);
-  bms_fault_pending = false;
-  original_error = bms_error;
-  auto_recover = (original_error == BMS_ERR_PACK_UNDERTEMP || original_error == BMS_ERR_PACK_OVERTEMP || original_error == BMS_ERR_OVERVOLTAGE || original_error == BMS_ERR_OVERCURRENT || original_error == BMS_ERR_SHORTCIRCUIT);
+  leds_off();
+  bool outputs_off = bms_disable_outputs();
 
-  BMS_PRINT("BMS:FAULT err=%d auto_recover=%d\r\n", original_error, auto_recover);
+  if (!outputs_off)
+    bms_set_error(BMS_ERR_I2C_FAIL);
 
   if (original_error == BMS_ERR_CELL_IMBALANCE)
   {
@@ -1147,26 +1177,23 @@ static void bms_handle_fault(void)
 
   if (eeprom_dirty && eeprom_write() != 0)
   {
-    original_error = BMS_ERR_EEPROM_FAIL;
-    bms_error = original_error;
-    auto_recover = false;
+    bms_force_fault(BMS_ERR_EEPROM_FAIL);
+    return;
   }
 
-  leds_off();
-  charge_disabled = bms_set_charge_enabled(false);
-  discharge_disabled = bms_set_discharge_enabled(false);
+  if (bms_fault_pending)
+    return;
 
-  if (!charge_disabled || !discharge_disabled)
-  {
-    bms_set_error(BMS_ERR_I2C_FAIL);
-    original_error = bms_error;
-  }
+  // decide recovery after any error raised while shutting down
+  original_error = bms_error;
+  bool auto_recover = (original_error == BMS_ERR_PACK_UNDERTEMP || original_error == BMS_ERR_PACK_OVERTEMP || original_error == BMS_ERR_OVERVOLTAGE || original_error == BMS_ERR_OVERCURRENT || original_error == BMS_ERR_SHORTCIRCUIT);
+  BMS_PRINT("BMS:FAULT err=%d auto_recover=%d\r\n", original_error, auto_recover);
 
   // LED pattern timing
   const uint32_t tick_ms     = 20;
   const uint32_t half_ms     = 250;    // one half-blink (on or off)
   const uint32_t pause_ms    = 2000;   // pause between groups
-  const uint8_t  blink_total = bms_error;
+  const uint8_t  blink_total = original_error;
 
   enum { PHASE_ON, PHASE_OFF, PHASE_PAUSE } phase = PHASE_ON;
   uint8_t  blink_idx = 0;
@@ -1180,7 +1207,9 @@ static void bms_handle_fault(void)
 
   sw_timer retry_timer = 0;
 
-  if (original_error != BMS_ERR_CELL_IMBALANCE && original_error != BMS_ERR_EEPROM_FAIL && original_error != BMS_ERR_WDT)
+  bool allow_retry = original_error != BMS_ERR_CELL_IMBALANCE && original_error != BMS_ERR_EEPROM_FAIL && original_error != BMS_ERR_WDT;
+
+  if (allow_retry || !outputs_off)
     sw_timer_start(&retry_timer);
 
   leds_on();
@@ -1192,10 +1221,11 @@ static void bms_handle_fault(void)
 
     if (bms_fault_pending)
       break;
+
     wdt_reset_count();
     phase_ms += tick_ms;
 
-    if (bms_factory_reset_check(&reset_count, &reset_prev, &reset_timeout))
+    if (outputs_off && bms_factory_reset_check(&reset_count, &reset_prev, &reset_timeout))
     {
       // imbalance-lock recovery clears only the lock flag
       if (eeprom_data.imbalance_locked)
@@ -1225,8 +1255,7 @@ static void bms_handle_fault(void)
 
       leds_off();
       leds_blink_leds_num(LEDS_LED_ERR_LEFT, 10, 100);
-      trigger_reset(dio_read(DIO_TRIGGER_PRESSED));
-      bms_state = BMS_IDLE;
+      bms_leave_fault(BMS_IDLE);
       break;
     }
 
@@ -1247,37 +1276,41 @@ static void bms_handle_fault(void)
     if (sw_timer_is_started(&retry_timer) && sw_timer_is_elapsed(&retry_timer, 5000))
     {
       bool charger_connected = dio_read(DIO_CHARGER_CONNECTED);
-      bool recovered = charger_connected ? bms_is_safe_to_charge(0, NULL) : (auto_recover && bms_is_safe_to_discharge());
+      sw_timer_start(&retry_timer);
 
-      if (recovered)
-        recovered = bms_resync_cc();
+      if (!outputs_off)
+        outputs_off = bms_disable_outputs();
 
-      if (recovered)
+      if (!outputs_off || !allow_retry || (!charger_connected && !auto_recover))
+        continue;
+
+      bool recovered = charger_connected ? bms_is_safe_to_charge(0, NULL) : bms_is_safe_to_discharge();
+
+      if (recovered && !bms_resync_cc())
       {
-        system_interrupt_enter_critical_section();
-        recovered = !bms_fault_pending;
-
-        if (recovered)
-        {
-          trigger_reset(dio_read(DIO_TRIGGER_PRESSED));
-          bms_error = BMS_ERR_NONE;
-          bms_state = charger_connected ? BMS_CHARGER_CONNECTED : BMS_IDLE;
-        }
-        system_interrupt_leave_critical_section();
-
-        if (recovered)
-        {
-          BMS_PRINT("BMS:FAULT_RECOVERED err=%d\r\n", original_error);
-          leds_off();
-          break;
-        }
+        bms_force_fault(BMS_ERR_I2C_FAIL);
+        break;
       }
+
+      if (recovered && bms_leave_fault(charger_connected ? BMS_CHARGER_CONNECTED : BMS_IDLE))
+      {
+        BMS_PRINT("BMS:FAULT_RECOVERED err=%d\r\n", original_error);
+        leds_off();
+        break;
+      }
+
+      // re-enter on escalation so persistence and recovery follow the new code
       system_interrupt_enter_critical_section();
 
-      if (!bms_fault_pending)
+      if (bms_error > original_error)
+        bms_fault_pending = true;
+      else
         bms_error = original_error;
+
       system_interrupt_leave_critical_section();
-      sw_timer_start(&retry_timer);
+
+      if (bms_fault_pending)
+        break;
     }
 
     // LED pattern: ON -> OFF -> (next blink | PAUSE) -> ON ...
